@@ -372,7 +372,7 @@ public class MainWindow : Form
         await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(injectScript);
 
         // WebMessage handler for on-demand requests from the web app
-        _webView.CoreWebView2.WebMessageReceived += (s, e) =>
+        _webView.CoreWebView2.WebMessageReceived += async (s, e) =>
         {
             try
             {
@@ -382,6 +382,27 @@ public class MainWindow : Form
                     var updated = GetInstalledPrinters();
                     var json = System.Text.Json.JsonSerializer.Serialize(new { type = "printers-list", printers = updated });
                     _webView.CoreWebView2.PostWebMessageAsJson(json);
+                }
+                else if (!string.IsNullOrEmpty(msg) && msg.StartsWith("{"))
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(msg);
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("action", out var actionProp))
+                    {
+                        string action = actionProp.GetString() ?? "";
+                        if (action == "print-to-printer")
+                        {
+                            string printerName = root.TryGetProperty("printer", out var pProp) ? (pProp.GetString() ?? "") : "";
+                            if (!string.IsNullOrWhiteSpace(printerName))
+                            {
+                                SetDefaultPrinter(printerName);
+                            }
+                            if (_webView.CoreWebView2 != null)
+                            {
+                                await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
+                            }
+                        }
+                    }
                 }
             }
             catch { }
@@ -413,6 +434,9 @@ public class MainWindow : Form
         // ── Navigate to the app ────────────────────────────────────────────
         _webView.CoreWebView2.Navigate(_startUrl);
     }
+
+    [System.Runtime.InteropServices.DllImport("winspool.drv", CharSet = System.Runtime.InteropServices.CharSet.Auto, SetLastError = true)]
+    private static extern bool SetDefaultPrinter(string pszPrinter);
 
     private static List<string> GetInstalledPrinters()
     {
