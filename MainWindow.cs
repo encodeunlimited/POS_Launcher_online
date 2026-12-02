@@ -15,6 +15,7 @@ public class MainWindow : Form
     private readonly ServerManager? _serverManager;
     private readonly string _startUrl;
     private readonly FlowLayoutPanel _overlayPanel;
+    private readonly SemaphoreSlim _printLock = new SemaphoreSlim(1, 1);
 
     public MainWindow(LauncherConfig config, ServerManager? serverManager, string startUrl)
     {
@@ -398,47 +399,18 @@ public class MainWindow : Form
                         if (action == "print-to-printer")
                         {
                             string requestedPrinter = root.TryGetProperty("printer", out var pProp) ? (pProp.GetString() ?? "") : "";
-                            string targetPrinter;
-
-                            if (_config.IsMultiplePrinterRoute)
+                            BeginInvoke(new Action(async () => await ExecutePrintJobAsync(requestedPrinter, null)));
+                        }
+                        else if (action == "print-jobs" && root.TryGetProperty("jobs", out var jobsProp) && jobsProp.ValueKind == System.Text.Json.JsonValueKind.Array)
+                        {
+                            var jobs = new List<(string Printer, string Html)>();
+                            foreach (var j in jobsProp.EnumerateArray())
                             {
-                                // Multiple Printer Route: bypass default printer and use the system-configured printer
-                                targetPrinter = ResolveInstalledPrinter(requestedPrinter);
+                                string p = j.TryGetProperty("printer", out var jp) ? (jp.GetString() ?? "") : "";
+                                string h = j.TryGetProperty("html", out var jh) ? (jh.GetString() ?? "") : "";
+                                jobs.Add((p, h));
                             }
-                            else
-                            {
-                                // Default Single Printer: use Launcher DefaultPrinter if set, otherwise Windows default / requested
-                                targetPrinter = !string.IsNullOrWhiteSpace(_config.DefaultPrinter)
-                                    ? ResolveInstalledPrinter(_config.DefaultPrinter)
-                                    : "";
-                            }
-
-                            if (_webView.CoreWebView2 != null)
-                            {
-                                if (!string.IsNullOrWhiteSpace(targetPrinter))
-                                {
-                                    try
-                                    {
-                                        var printSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
-                                        printSettings.PrinterName = targetPrinter;
-                                        printSettings.ShouldPrintBackgrounds = true;
-                                        printSettings.MarginTop = 0;
-                                        printSettings.MarginBottom = 0;
-                                        printSettings.MarginLeft = 0;
-                                        printSettings.MarginRight = 0;
-                                        await _webView.CoreWebView2.PrintAsync(printSettings);
-                                    }
-                                    catch
-                                    {
-                                        SetDefaultPrinter(targetPrinter);
-                                        await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
-                                    }
-                                }
-                                else
-                                {
-                                    await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
-                                }
-                            }
+                            BeginInvoke(new Action(async () => await ExecutePrintBatchAsync(jobs)));
                         }
                     }
                 }
@@ -471,6 +443,122 @@ public class MainWindow : Form
 
         // ── Navigate to the app ────────────────────────────────────────────
         _webView.CoreWebView2.Navigate(_startUrl);
+    }
+
+    private string ResolveTargetPrinter(string requestedPrinter)
+    {
+        if (_config.IsMultiplePrinterRoute)
+        {
+            // Multiple Printer Route: bypass default printer and use the system-configured printer
+            return ResolveInstalledPrinter(requestedPrinter);
+        }
+
+        // Default Single Printer: use Launcher DefaultPrinter if set, otherwise Windows default
+        return !string.IsNullOrWhiteSpace(_config.DefaultPrinter)
+            ? ResolveInstalledPrinter(_config.DefaultPrinter)
+            : "";
+    }
+
+    private async Task ExecutePrintBatchAsync(List<(string Printer, string Html)> jobs)
+    {
+        if (jobs.Count == 0 || _webView.CoreWebView2 == null)
+            return;
+
+        await _printLock.WaitAsync();
+        try
+        {
+            foreach (var (printer, html) in jobs)
+            {
+                if (!string.IsNullOrEmpty(html))
+                {
+                    string htmlJson = System.Text.Json.JsonSerializer.Serialize(html);
+                    string mountScript = $@"
+(function() {{
+    var mount = document.getElementById('print-mount');
+    if (!mount) {{
+        mount = document.createElement('div');
+        mount.id = 'print-mount';
+        document.body.appendChild(mount);
+    }}
+    mount.innerHTML = {htmlJson};
+}})();";
+                    await _webView.CoreWebView2.ExecuteScriptAsync(mountScript);
+                    await Task.Delay(150);
+                }
+
+                await PrintSingleInternalAsync(printer);
+                await Task.Delay(250);
+            }
+
+            await _webView.CoreWebView2.ExecuteScriptAsync("var m = document.getElementById('print-mount'); if (m) m.innerHTML = '';");
+        }
+        catch { }
+        finally
+        {
+            _printLock.Release();
+        }
+    }
+
+    private async Task ExecutePrintJobAsync(string requestedPrinter, string? html)
+    {
+        if (_webView.CoreWebView2 == null)
+            return;
+
+        await _printLock.WaitAsync();
+        try
+        {
+            if (!string.IsNullOrEmpty(html))
+            {
+                string htmlJson = System.Text.Json.JsonSerializer.Serialize(html);
+                await _webView.CoreWebView2.ExecuteScriptAsync($@"
+(function() {{
+    var mount = document.getElementById('print-mount');
+    if (!mount) {{
+        mount = document.createElement('div');
+        mount.id = 'print-mount';
+        document.body.appendChild(mount);
+    }}
+    mount.innerHTML = {htmlJson};
+}})();");
+                await Task.Delay(150);
+            }
+
+            await PrintSingleInternalAsync(requestedPrinter);
+        }
+        catch { }
+        finally
+        {
+            _printLock.Release();
+        }
+    }
+
+    private async Task PrintSingleInternalAsync(string requestedPrinter)
+    {
+        if (_webView.CoreWebView2 == null)
+            return;
+
+        string targetPrinter = ResolveTargetPrinter(requestedPrinter);
+        if (!string.IsNullOrWhiteSpace(targetPrinter))
+        {
+            try
+            {
+                var printSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
+                printSettings.PrinterName = targetPrinter;
+                printSettings.ShouldPrintBackgrounds = true;
+                printSettings.MarginTop = 0;
+                printSettings.MarginBottom = 0;
+                printSettings.MarginLeft = 0;
+                printSettings.MarginRight = 0;
+                await _webView.CoreWebView2.PrintAsync(printSettings);
+                return;
+            }
+            catch
+            {
+                SetDefaultPrinter(targetPrinter);
+            }
+        }
+
+        await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
     }
 
     [System.Runtime.InteropServices.DllImport("winspool.drv", CharSet = System.Runtime.InteropServices.CharSet.Auto, SetLastError = true)]
