@@ -14,5 +14,7 @@
   "EnableKioskMode": true,
   "DefaultZoomLevel": 1.0,
   "ControlPanelPosition": "Right",
-  "IconPath": "cafe_icon.ico"
+  "IconPath": "cafe_icon.ico",
+  "PrinterRoutingMode": "Single",
+  "DefaultPrinter": ""
 }

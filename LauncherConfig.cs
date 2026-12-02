@@ -82,6 +82,25 @@ public class LauncherConfig
     public string? IconPath { get; set; } = "cafe_icon.ico";
 
     /// <summary>
+    /// Printer routing mode: "Single" (use DefaultPrinter / Windows default)
+    /// or "Multiple" (bypass default printer and route to system-configured printer).
+    /// </summary>
+    [JsonPropertyName("PrinterRoutingMode")]
+    public string PrinterRoutingMode { get; set; } = "Single";
+
+    /// <summary>
+    /// Optional default printer name used when PrinterRoutingMode is "Single".
+    /// Leave empty to use the Windows default printer.
+    /// </summary>
+    [JsonPropertyName("DefaultPrinter")]
+    public string? DefaultPrinter { get; set; } = "";
+
+    [JsonIgnore]
+    public bool IsMultiplePrinterRoute =>
+        !string.IsNullOrWhiteSpace(PrinterRoutingMode) &&
+        PrinterRoutingMode.Trim().Equals("Multiple", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Returns true if configured or inferred to be running in Offline mode.
     /// </summary>
     [JsonIgnore]

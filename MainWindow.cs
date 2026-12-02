@@ -353,18 +353,23 @@ public class MainWindow : Form
         var localPrinters = GetInstalledPrinters();
         string printersJson = System.Text.Json.JsonSerializer.Serialize(localPrinters);
 
+        string routingMode = _config.IsMultiplePrinterRoute ? "Multiple" : "Single";
+        string defaultPrinterJson = System.Text.Json.JsonSerializer.Serialize(_config.DefaultPrinter ?? "");
+
         // Inject window.localPcPrinters and dispatch event before any page script executes
         string injectScript = $@"
 (function() {{
     window.posLauncher = {{
         isLauncher: true,
         version: '1.0.0',
+        printerRoutingMode: '{routingMode}',
+        defaultPrinter: {defaultPrinterJson},
         printers: {printersJson}
     }};
     window.localPcPrinters = {printersJson};
     try {{
         window.dispatchEvent(new CustomEvent('pos-launcher-ready', {{
-            detail: {{ printers: {printersJson} }}
+            detail: {{ printers: {printersJson}, printerRoutingMode: '{routingMode}' }}
         }}));
     }} catch(e) {{}}
 }})();";
@@ -392,14 +397,47 @@ public class MainWindow : Form
                         string action = actionProp.GetString() ?? "";
                         if (action == "print-to-printer")
                         {
-                            string printerName = root.TryGetProperty("printer", out var pProp) ? (pProp.GetString() ?? "") : "";
-                            if (!string.IsNullOrWhiteSpace(printerName))
+                            string requestedPrinter = root.TryGetProperty("printer", out var pProp) ? (pProp.GetString() ?? "") : "";
+                            string targetPrinter;
+
+                            if (_config.IsMultiplePrinterRoute)
                             {
-                                SetDefaultPrinter(printerName);
+                                // Multiple Printer Route: bypass default printer and use the system-configured printer
+                                targetPrinter = ResolveInstalledPrinter(requestedPrinter);
                             }
+                            else
+                            {
+                                // Default Single Printer: use Launcher DefaultPrinter if set, otherwise Windows default / requested
+                                targetPrinter = !string.IsNullOrWhiteSpace(_config.DefaultPrinter)
+                                    ? ResolveInstalledPrinter(_config.DefaultPrinter)
+                                    : "";
+                            }
+
                             if (_webView.CoreWebView2 != null)
                             {
-                                await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
+                                if (!string.IsNullOrWhiteSpace(targetPrinter))
+                                {
+                                    try
+                                    {
+                                        var printSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
+                                        printSettings.PrinterName = targetPrinter;
+                                        printSettings.ShouldPrintBackgrounds = true;
+                                        printSettings.MarginTop = 0;
+                                        printSettings.MarginBottom = 0;
+                                        printSettings.MarginLeft = 0;
+                                        printSettings.MarginRight = 0;
+                                        await _webView.CoreWebView2.PrintAsync(printSettings);
+                                    }
+                                    catch
+                                    {
+                                        SetDefaultPrinter(targetPrinter);
+                                        await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
+                                    }
+                                }
+                                else
+                                {
+                                    await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
+                                }
                             }
                         }
                     }
@@ -437,6 +475,27 @@ public class MainWindow : Form
 
     [System.Runtime.InteropServices.DllImport("winspool.drv", CharSet = System.Runtime.InteropServices.CharSet.Auto, SetLastError = true)]
     private static extern bool SetDefaultPrinter(string pszPrinter);
+
+    private static string ResolveInstalledPrinter(string requested)
+    {
+        if (string.IsNullOrWhiteSpace(requested))
+            return "";
+
+        string trimmed = requested.Trim();
+        var installed = GetInstalledPrinters();
+
+        foreach (var p in installed)
+        {
+            if (string.Equals(p, trimmed, StringComparison.OrdinalIgnoreCase))
+                return p;
+        }
+        foreach (var p in installed)
+        {
+            if (p.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                return p;
+        }
+        return trimmed;
+    }
 
     private static List<string> GetInstalledPrinters()
     {

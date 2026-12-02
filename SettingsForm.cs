@@ -39,6 +39,12 @@ public class SettingsForm : Form
     private CheckBox _chkKiosk;
     private CheckBox _chkMaximized;
 
+    // Printer routing controls
+    private RadioButton _rbSinglePrinter;
+    private RadioButton _rbMultiplePrinter;
+    private ComboBox _cmbDefaultPrinter;
+    private Label _lblPrinterHint;
+
     public SettingsForm(LauncherConfig config, Action? onSettingsSaved, ServerManager? serverManager = null)
     {
         _config = config;
@@ -46,8 +52,9 @@ public class SettingsForm : Form
         _serverManager = serverManager;
 
         Text = "Launcher Settings (Offline & Online)";
-        Width = 560;
-        Height = 650;
+        Width = 575;
+        Height = 760;
+        AutoScroll = true;
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -428,10 +435,109 @@ public class SettingsForm : Form
         grpApp.Controls.Add(_chkMaximized);
         Controls.Add(grpApp);
 
-        currentY += grpApp.Height + 15;
+        currentY += grpApp.Height + 10;
 
         // ════════════════════════════════════════════════════════════════════
-        // 5. ACTION BUTTONS
+        // 5. PRINTER ROUTING CONFIGURATION
+        // ════════════════════════════════════════════════════════════════════
+        var grpPrinter = new GroupBox
+        {
+            Text = "Printer Routing Configuration",
+            Left = 15,
+            Top = currentY,
+            Width = 515,
+            Height = 125,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Bold)
+        };
+
+        bool isMultiplePrinter = _config.IsMultiplePrinterRoute;
+
+        _rbSinglePrinter = new RadioButton
+        {
+            Text = "Default Single Printer",
+            Left = 20,
+            Top = 24,
+            Width = 190,
+            Checked = !isMultiplePrinter,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+
+        _rbMultiplePrinter = new RadioButton
+        {
+            Text = "Multiple Printer Route (System Config)",
+            Left = 220,
+            Top = 24,
+            Width = 280,
+            Checked = isMultiplePrinter,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular),
+            Cursor = Cursors.Hand
+        };
+
+        var lblDefaultPrinter = new Label
+        {
+            Text = "Default Printer:",
+            Left = leftLabel,
+            Top = 58,
+            Width = 120,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+
+        _cmbDefaultPrinter = new ComboBox
+        {
+            Left = leftInput,
+            Top = 55,
+            Width = inputWidth,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+        _cmbDefaultPrinter.Items.Add("(Windows Default Printer)");
+        try
+        {
+            foreach (string p in System.Drawing.Printing.PrinterSettings.InstalledPrinters)
+            {
+                if (!string.IsNullOrWhiteSpace(p))
+                    _cmbDefaultPrinter.Items.Add(p.Trim());
+            }
+        }
+        catch { }
+
+        if (!string.IsNullOrWhiteSpace(_config.DefaultPrinter))
+        {
+            int pIdx = _cmbDefaultPrinter.FindStringExact(_config.DefaultPrinter);
+            if (pIdx < 0)
+            {
+                _cmbDefaultPrinter.Items.Add(_config.DefaultPrinter);
+                pIdx = _cmbDefaultPrinter.Items.Count - 1;
+            }
+            _cmbDefaultPrinter.SelectedIndex = pIdx;
+        }
+        else
+        {
+            _cmbDefaultPrinter.SelectedIndex = 0;
+        }
+
+        _lblPrinterHint = new Label
+        {
+            Left = 20,
+            Top = 90,
+            Width = 480,
+            Height = 28,
+            ForeColor = Color.FromArgb(100, 100, 100),
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Italic)
+        };
+
+        grpPrinter.Controls.Add(_rbSinglePrinter);
+        grpPrinter.Controls.Add(_rbMultiplePrinter);
+        grpPrinter.Controls.Add(lblDefaultPrinter);
+        grpPrinter.Controls.Add(_cmbDefaultPrinter);
+        grpPrinter.Controls.Add(_lblPrinterHint);
+        Controls.Add(grpPrinter);
+
+        currentY += grpPrinter.Height + 15;
+
+        // ════════════════════════════════════════════════════════════════════
+        // 6. ACTION BUTTONS
         // ════════════════════════════════════════════════════════════════════
         var btnSave = new Button
         {
@@ -493,6 +599,24 @@ public class SettingsForm : Form
         _rbOffline.CheckedChanged += (s, e) => UpdateModeUI();
         _rbOnline.CheckedChanged += (s, e) => UpdateModeUI();
         UpdateModeUI();
+
+        void UpdatePrinterUI()
+        {
+            if (_rbMultiplePrinter.Checked)
+            {
+                _cmbDefaultPrinter.Enabled = false;
+                _lblPrinterHint.Text = "Multiple Route: Bypasses default printer and routes each slip directly to the POS system's configured printer.";
+            }
+            else
+            {
+                _cmbDefaultPrinter.Enabled = true;
+                _lblPrinterHint.Text = "Single Mode: Sends all print jobs to the selected Default Printer (or Windows default).";
+            }
+        }
+
+        _rbSinglePrinter.CheckedChanged += (s, e) => UpdatePrinterUI();
+        _rbMultiplePrinter.CheckedChanged += (s, e) => UpdatePrinterUI();
+        UpdatePrinterUI();
 
         FormClosed += (s, e) => _picIconPreview.Image?.Dispose();
     }
@@ -648,6 +772,10 @@ public class SettingsForm : Form
         _config.IconPath = _cmbIcon.SelectedItem?.ToString();
         _config.EnableKioskMode = _chkKiosk.Checked;
         _config.StartMaximized = _chkMaximized.Checked;
+        _config.PrinterRoutingMode = _rbMultiplePrinter.Checked ? "Multiple" : "Single";
+        _config.DefaultPrinter = _cmbDefaultPrinter.SelectedIndex > 0
+            ? (_cmbDefaultPrinter.SelectedItem?.ToString() ?? "")
+            : "";
 
         try
         {
