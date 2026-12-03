@@ -328,7 +328,6 @@ public class MainWindow : Form
         // Store WebView2 user data next to the exe
         string userDataFolder = Path.Combine(AppContext.BaseDirectory, "wv2data");
         var options = new CoreWebView2EnvironmentOptions();
-        options.AdditionalBrowserArguments = "--kiosk-printing";
 
         var env = await CoreWebView2Environment.CreateAsync(
             browserExecutableFolder: null,
@@ -540,11 +539,24 @@ public class MainWindow : Form
         string targetPrinter = ResolveTargetPrinter(requestedPrinter);
         if (!string.IsNullOrWhiteSpace(targetPrinter))
         {
-            SetDefaultPrinter(targetPrinter);
-            await Task.Delay(150);
+            var printSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
+            printSettings.PrinterName = targetPrinter;
+            printSettings.ShouldPrintBackgrounds = true;
+            printSettings.ShouldPrintHeaderAndFooter = false;
+            printSettings.MarginTop = 0;
+            printSettings.MarginBottom = 0;
+            printSettings.MarginLeft = 0;
+            printSettings.MarginRight = 0;
+            await _webView.CoreWebView2.PrintAsync(printSettings);
+            return;
         }
 
-        await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
+        // If no specific printer is configured (Windows Default selected in Single mode),
+        // use PrintAsync with default settings for silent printing.
+        var defaultSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
+        defaultSettings.ShouldPrintBackgrounds = true;
+        defaultSettings.ShouldPrintHeaderAndFooter = false;
+        await _webView.CoreWebView2.PrintAsync(defaultSettings);
     }
 
     [System.Runtime.InteropServices.DllImport("winspool.drv", CharSet = System.Runtime.InteropServices.CharSet.Auto, SetLastError = true)]
