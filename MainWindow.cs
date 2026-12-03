@@ -487,7 +487,7 @@ public class MainWindow : Form
                 }
 
                 await PrintSingleInternalAsync(printer);
-                await Task.Delay(250);
+                await Task.Delay(1500);
             }
 
             await _webView.CoreWebView2.ExecuteScriptAsync("var m = document.getElementById('print-mount'); if (m) m.innerHTML = '';");
@@ -540,22 +540,8 @@ public class MainWindow : Form
         string targetPrinter = ResolveTargetPrinter(requestedPrinter);
         if (!string.IsNullOrWhiteSpace(targetPrinter))
         {
-            try
-            {
-                var printSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
-                printSettings.PrinterName = targetPrinter;
-                printSettings.ShouldPrintBackgrounds = true;
-                printSettings.MarginTop = 0;
-                printSettings.MarginBottom = 0;
-                printSettings.MarginLeft = 0;
-                printSettings.MarginRight = 0;
-                await _webView.CoreWebView2.PrintAsync(printSettings);
-                return;
-            }
-            catch
-            {
-                SetDefaultPrinter(targetPrinter);
-            }
+            SetDefaultPrinter(targetPrinter);
+            await Task.Delay(150);
         }
 
         await _webView.CoreWebView2.ExecuteScriptAsync("window.print();");
