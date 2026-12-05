@@ -1,6 +1,10 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using System.Drawing.Printing;
 using System.IO;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace POS_launcher;
 
@@ -11,6 +15,7 @@ namespace POS_launcher;
 public class MainWindow : Form
 {
     private readonly WebView2 _webView;
+    private readonly WebView2 _printWebView;
     private readonly LauncherConfig _config;
     private readonly ServerManager? _serverManager;
     private readonly string _startUrl;
@@ -60,6 +65,17 @@ public class MainWindow : Form
             Visible = false   // Hidden until page loads (avoids white flash)
         };
         Controls.Add(_webView);
+
+        // Dedicated off-screen WebView2 for crash-free thermal receipt rendering
+        _printWebView = new WebView2
+        {
+            Width = 576,
+            Height = 1200,
+            Location = new Point(-32000, -32000),
+            TabStop = false,
+            Visible = true
+        };
+        Controls.Add(_printWebView);
 
         // ── Sliding Toolbar Panel ──────────────────────────────────────────
         _overlayPanel = new FlowLayoutPanel
@@ -195,6 +211,7 @@ public class MainWindow : Form
         FormClosed += (s, e) => 
         {
             try { _serverManager?.Dispose(); } catch { }
+            try { _printWebView.Dispose(); } catch { }
             try { _webView.Dispose(); } catch { }
             Environment.Exit(0);
         };
@@ -335,6 +352,19 @@ public class MainWindow : Form
             options: options);
 
         await _webView.EnsureCoreWebView2Async(env);
+        await _printWebView.EnsureCoreWebView2Async(env);
+
+        _webView.CoreWebView2.ProcessFailed += (s, e) =>
+        {
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
+                e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    try { _webView.Reload(); } catch { }
+                }));
+            }
+        };
         
         _webView.ZoomFactor = _config.DefaultZoomLevel;
 
@@ -449,13 +479,19 @@ public class MainWindow : Form
         if (_config.IsMultiplePrinterRoute)
         {
             // Multiple Printer Route: bypass default printer and use the system-configured printer
+            if (TryParseIpPrinter(requestedPrinter, out _, out _))
+                return requestedPrinter.Trim();
             return ResolveInstalledPrinter(requestedPrinter);
         }
 
         // Default Single Printer: use Launcher DefaultPrinter if set, otherwise Windows default
-        return !string.IsNullOrWhiteSpace(_config.DefaultPrinter)
-            ? ResolveInstalledPrinter(_config.DefaultPrinter)
-            : "";
+        if (!string.IsNullOrWhiteSpace(_config.DefaultPrinter))
+        {
+            if (TryParseIpPrinter(_config.DefaultPrinter, out _, out _))
+                return _config.DefaultPrinter.Trim();
+            return ResolveInstalledPrinter(_config.DefaultPrinter);
+        }
+        return "";
     }
 
     private async Task ExecutePrintBatchAsync(List<(string Printer, string Html)> jobs)
@@ -468,25 +504,17 @@ public class MainWindow : Form
         {
             foreach (var (printer, html) in jobs)
             {
-                if (!string.IsNullOrEmpty(html))
+                string effectiveHtml = html;
+                if (string.IsNullOrWhiteSpace(effectiveHtml))
                 {
-                    string htmlJson = System.Text.Json.JsonSerializer.Serialize(html);
-                    string mountScript = $@"
-(function() {{
-    var mount = document.getElementById('print-mount');
-    if (!mount) {{
-        mount = document.createElement('div');
-        mount.id = 'print-mount';
-        document.body.appendChild(mount);
-    }}
-    mount.innerHTML = {htmlJson};
-}})();";
-                    await _webView.CoreWebView2.ExecuteScriptAsync(mountScript);
-                    await Task.Delay(150);
+                    effectiveHtml = await ExtractFallbackHtmlFromMainWebViewAsync();
                 }
 
-                await PrintSingleInternalAsync(printer);
-                await Task.Delay(1500);
+                if (!string.IsNullOrWhiteSpace(effectiveHtml))
+                {
+                    await PrintSingleHtmlInternalAsync(printer, effectiveHtml);
+                    await Task.Delay(300);
+                }
             }
 
             await _webView.CoreWebView2.ExecuteScriptAsync("var m = document.getElementById('print-mount'); if (m) m.innerHTML = '';");
@@ -506,23 +534,14 @@ public class MainWindow : Form
         await _printLock.WaitAsync();
         try
         {
-            if (!string.IsNullOrEmpty(html))
-            {
-                string htmlJson = System.Text.Json.JsonSerializer.Serialize(html);
-                await _webView.CoreWebView2.ExecuteScriptAsync($@"
-(function() {{
-    var mount = document.getElementById('print-mount');
-    if (!mount) {{
-        mount = document.createElement('div');
-        mount.id = 'print-mount';
-        document.body.appendChild(mount);
-    }}
-    mount.innerHTML = {htmlJson};
-}})();");
-                await Task.Delay(150);
-            }
+            string effectiveHtml = !string.IsNullOrWhiteSpace(html)
+                ? html
+                : await ExtractFallbackHtmlFromMainWebViewAsync();
 
-            await PrintSingleInternalAsync(requestedPrinter);
+            if (!string.IsNullOrWhiteSpace(effectiveHtml))
+            {
+                await PrintSingleHtmlInternalAsync(requestedPrinter, effectiveHtml);
+            }
         }
         catch { }
         finally
@@ -531,32 +550,251 @@ public class MainWindow : Form
         }
     }
 
-    private async Task PrintSingleInternalAsync(string requestedPrinter)
+    private async Task<string> ExtractFallbackHtmlFromMainWebViewAsync()
     {
         if (_webView.CoreWebView2 == null)
-            return;
+            return "";
 
-        string targetPrinter = ResolveTargetPrinter(requestedPrinter);
-        if (!string.IsNullOrWhiteSpace(targetPrinter))
+        string rawJson = await _webView.CoreWebView2.ExecuteScriptAsync(@"
+(function() {
+    var m = document.getElementById('print-mount');
+    if (m && m.innerHTML.trim()) return m.innerHTML;
+    var r = document.getElementById('printable-receipt') || document.getElementById('printable-day-end-report');
+    if (r && r.innerHTML.trim()) return r.innerHTML;
+    return document.body ? document.body.innerHTML : '';
+})();");
+
+        try
         {
-            var printSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
-            printSettings.PrinterName = targetPrinter;
-            printSettings.ShouldPrintBackgrounds = true;
-            printSettings.ShouldPrintHeaderAndFooter = false;
-            printSettings.MarginTop = 0;
-            printSettings.MarginBottom = 0;
-            printSettings.MarginLeft = 0;
-            printSettings.MarginRight = 0;
-            await _webView.CoreWebView2.PrintAsync(printSettings);
+            return System.Text.Json.JsonSerializer.Deserialize<string>(rawJson) ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private async Task PrintSingleHtmlInternalAsync(string requestedPrinter, string html)
+    {
+        string targetPrinter = ResolveTargetPrinter(requestedPrinter);
+
+        // 1. Network IP thermal printer (TCP 9100 raw ESC/POS)
+        if (TryParseIpPrinter(targetPrinter, out string ipHost, out int ipPort))
+        {
+            SendEscPosToIpPrinter(ipHost, ipPort, ConvertHtmlToThermalText(html));
             return;
         }
 
-        // If no specific printer is configured (Windows Default selected in Single mode),
-        // use PrintAsync with default settings for silent printing.
-        var defaultSettings = _webView.CoreWebView2.Environment.CreatePrintSettings();
-        defaultSettings.ShouldPrintBackgrounds = true;
-        defaultSettings.ShouldPrintHeaderAndFooter = false;
-        await _webView.CoreWebView2.PrintAsync(defaultSettings);
+        // 2. USB / Windows / Virtual printer: render via off-screen WebView2 screenshot + PrintDocument
+        //    This completely avoids CoreWebView2.PrintAsync() STATUS_BREAKPOINT crashes on real thermal drivers.
+        if (_printWebView.CoreWebView2 == null)
+            return;
+
+        string fullHtml = BuildThermalHtmlDocument(html);
+        var navTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void OnNavCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs args)
+        {
+            navTcs.TrySetResult(args.IsSuccess);
+        }
+
+        _printWebView.CoreWebView2.NavigationCompleted += OnNavCompleted;
+        try
+        {
+            _printWebView.CoreWebView2.NavigateToString(fullHtml);
+            await Task.WhenAny(navTcs.Task, Task.Delay(5000));
+            await Task.Delay(120);
+
+            string screenshotResultJson = await _printWebView.CoreWebView2.CallDevToolsProtocolMethodAsync(
+                "Page.captureScreenshot",
+                "{\"format\":\"png\",\"captureBeyondViewport\":true,\"fromSurface\":true}");
+
+            using var doc = System.Text.Json.JsonDocument.Parse(screenshotResultJson);
+            if (!doc.RootElement.TryGetProperty("data", out var dataProp))
+                return;
+
+            string? base64Png = dataProp.GetString();
+            if (string.IsNullOrEmpty(base64Png))
+                return;
+
+            byte[] pngBytes = Convert.FromBase64String(base64Png);
+            using var ms = new MemoryStream(pngBytes);
+            using var rawImg = Image.FromStream(ms);
+            using var bmp = TrimTrailingWhiteRows(new Bitmap(rawImg));
+
+            PrintBitmapToWindowsPrinter(bmp, targetPrinter);
+        }
+        finally
+        {
+            _printWebView.CoreWebView2.NavigationCompleted -= OnNavCompleted;
+        }
+    }
+
+    private static string BuildThermalHtmlDocument(string bodyHtml)
+    {
+        return $@"<!DOCTYPE html>
+<html>
+<head>
+<meta charset=""utf-8"">
+<style>
+    * {{ box-sizing: border-box; }}
+    html, body {{
+        width: 576px;
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+        color: #000000;
+        font-family: 'Consolas', 'Courier New', monospace;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }}
+    .ticket-slip {{
+        width: 576px !important;
+        padding: 12px 16px 24px 16px !important;
+        margin: 0 !important;
+        border: none !important;
+        page-break-after: auto !important;
+        break-after: auto !important;
+    }}
+    img {{ max-width: 100%; height: auto; }}
+    table {{ width: 100%; border-collapse: collapse; }}
+</style>
+</head>
+<body>{bodyHtml}</body>
+</html>";
+    }
+
+    private static Bitmap TrimTrailingWhiteRows(Bitmap source)
+    {
+        int bottom = source.Height - 1;
+        while (bottom > 20)
+        {
+            bool rowHasInk = false;
+            for (int x = 0; x < source.Width; x += 4)
+            {
+                Color c = source.GetPixel(x, bottom);
+                if (c.R < 245 || c.G < 245 || c.B < 245)
+                {
+                    rowHasInk = true;
+                    break;
+                }
+            }
+            if (rowHasInk) break;
+            bottom--;
+        }
+
+        int trimmedHeight = Math.Min(source.Height, bottom + 24);
+        if (trimmedHeight >= source.Height - 8)
+            return source;
+
+        var cropped = new Bitmap(source.Width, trimmedHeight);
+        using (var g = Graphics.FromImage(cropped))
+        {
+            g.Clear(Color.White);
+            g.DrawImage(source, new Rectangle(0, 0, source.Width, trimmedHeight), new Rectangle(0, 0, source.Width, trimmedHeight), GraphicsUnit.Pixel);
+        }
+        source.Dispose();
+        return cropped;
+    }
+
+    private static void PrintBitmapToWindowsPrinter(Bitmap bmp, string targetPrinter)
+    {
+        using var pd = new PrintDocument();
+        pd.PrintController = new StandardPrintController();
+        pd.OriginAtMargins = false;
+        pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
+
+        if (!string.IsNullOrWhiteSpace(targetPrinter))
+        {
+            pd.PrinterSettings.PrinterName = targetPrinter;
+        }
+
+        int sourceY = 0;
+        pd.PrintPage += (s, e) =>
+        {
+            if (e.Graphics == null)
+            {
+                e.HasMorePages = false;
+                return;
+            }
+
+            int pageWidth = e.PageBounds.Width > 0 ? e.PageBounds.Width : 280;
+            int pageHeight = e.PageBounds.Height > 0 ? e.PageBounds.Height : 1100;
+
+            double scale = (double)pageWidth / bmp.Width;
+            int sliceSourceHeight = Math.Max(1, (int)Math.Floor(pageHeight / scale));
+            int remaining = bmp.Height - sourceY;
+            int drawSourceHeight = Math.Min(sliceSourceHeight, remaining);
+            int destHeight = (int)Math.Ceiling(drawSourceHeight * scale);
+
+            e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            e.Graphics.DrawImage(
+                bmp,
+                new Rectangle(0, 0, pageWidth, destHeight),
+                new Rectangle(0, sourceY, bmp.Width, drawSourceHeight),
+                GraphicsUnit.Pixel);
+
+            sourceY += drawSourceHeight;
+            e.HasMorePages = sourceY < bmp.Height;
+        };
+
+        pd.Print();
+    }
+
+    private static bool TryParseIpPrinter(string? target, out string host, out int port)
+    {
+        host = "";
+        port = 9100;
+        if (string.IsNullOrWhiteSpace(target))
+            return false;
+
+        string trimmed = target.Trim();
+        if (trimmed.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed.Substring(6);
+
+        var match = Regex.Match(trimmed, @"^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$");
+        if (!match.Success)
+            return false;
+
+        if (!System.Net.IPAddress.TryParse(match.Groups[1].Value, out _))
+            return false;
+
+        if (match.Groups[2].Success && (!int.TryParse(match.Groups[2].Value, out port) || port <= 0 || port > 65535))
+            return false;
+
+        host = match.Groups[1].Value;
+        return true;
+    }
+
+    private static void SendEscPosToIpPrinter(string host, int port, string text)
+    {
+        using var client = new TcpClient();
+        if (!client.ConnectAsync(host, port).Wait(3000))
+            return;
+
+        using var stream = client.GetStream();
+        var init = new byte[] { 0x1B, 0x40 };
+        var body = Encoding.UTF8.GetBytes(text + "\r\n\r\n\r\n");
+        var cut = new byte[] { 0x1D, 0x56, 0x42, 0x00 };
+
+        stream.Write(init, 0, init.Length);
+        stream.Write(body, 0, body.Length);
+        stream.Write(cut, 0, cut.Length);
+        stream.Flush();
+    }
+
+    private static string ConvertHtmlToThermalText(string html)
+    {
+        if (string.IsNullOrWhiteSpace(html))
+            return "";
+
+        string s = Regex.Replace(html, @"<\s*(br|hr|/p|/div|/tr|/li|/h[1-6])\b[^>]*>", "\r\n", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"<\s*/td\b[^>]*>", "  ", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"<[^>]+>", "");
+        s = System.Net.WebUtility.HtmlDecode(s);
+        s = Regex.Replace(s, @"[ \t]{3,}", "  ");
+        s = Regex.Replace(s, @"(\r?\n){3,}", "\r\n\r\n");
+        return s.Trim() + "\r\n";
     }
 
     [System.Runtime.InteropServices.DllImport("winspool.drv", CharSet = System.Runtime.InteropServices.CharSet.Auto, SetLastError = true)]
