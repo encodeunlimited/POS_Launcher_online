@@ -66,10 +66,10 @@ public class MainWindow : Form
         };
         Controls.Add(_webView);
 
-        // Dedicated off-screen WebView2 for crash-free thermal receipt rendering
+        // Dedicated off-screen WebView2 for crash-free thermal receipt rendering (72mm printable width at 96 DPI = 272px)
         _printWebView = new WebView2
         {
-            Width = 576,
+            Width = 272,
             Height = 1200,
             Location = new Point(-32000, -32000),
             TabStop = false,
@@ -639,7 +639,8 @@ public class MainWindow : Form
 <style>
     * {{ box-sizing: border-box; }}
     html, body {{
-        width: 576px;
+        width: 272px;
+        max-width: 272px;
         margin: 0;
         padding: 0;
         background: #ffffff;
@@ -648,11 +649,14 @@ public class MainWindow : Form
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
     }}
-    .ticket-slip {{
-        width: 576px !important;
-        padding: 12px 16px 24px 16px !important;
+    .ticket-slip, #printable-day-end {{
+        width: 272px !important;
+        max-width: 272px !important;
+        padding: 6px 4px 24px 4px !important;
         margin: 0 !important;
         border: none !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
         page-break-after: auto !important;
         break-after: auto !important;
     }}
@@ -719,6 +723,10 @@ public class MainWindow : Form
             }
 
             int pageWidth = e.PageBounds.Width > 0 ? e.PageBounds.Width : 280;
+            if (e.Graphics.VisibleClipBounds.Width > 100 && e.Graphics.VisibleClipBounds.Width < pageWidth)
+            {
+                pageWidth = (int)Math.Floor(e.Graphics.VisibleClipBounds.Width);
+            }
             int pageHeight = e.PageBounds.Height > 0 ? e.PageBounds.Height : 1100;
 
             double scale = (double)pageWidth / bmp.Width;
