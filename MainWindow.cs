@@ -514,9 +514,18 @@ public class MainWindow : Form
                 catch { }
             }
 
-            if (e.IsSuccess && _syncEngine != null)
+            if (e.IsSuccess)
             {
-                PushSyncStatusToWebView(_syncEngine.GetSnapshot());
+                try
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync("if (window.__ensurePosStatusPill) window.__ensurePosStatusPill();");
+                }
+                catch { }
+
+                if (_syncEngine != null)
+                {
+                    PushSyncStatusToWebView(_syncEngine.GetSnapshot());
+                }
             }
         };
 
@@ -613,197 +622,228 @@ public class MainWindow : Form
         string hasSyncFlag = hasOfflineSync ? "true" : "false";
         string statusPillScript = $@"
 (function() {{
-    if (window.__posOfflinePillInit) return;
-    window.__posOfflinePillInit = true;
+    try {{
+        if (window.__posOfflinePillInit) return;
+        window.__posOfflinePillInit = true;
 
-    var hasOfflineSync = {hasSyncFlag};
+        var hasOfflineSync = {hasSyncFlag};
 
-    var style = document.createElement('style');
-    style.textContent =
-        '@media print {{ #pos-offline-sync-pill {{ display: none !important; }} }}' +
-        '@keyframes posDotBlink {{ 0%, 100% {{ opacity: 1; transform: scale(1); }} 50% {{ opacity: 0.42; transform: scale(0.86); }} }}' +
-        '@keyframes posDotPulse {{ 0% {{ transform: scale(1); opacity: 0.78; }} 75%, 100% {{ transform: scale(2.35); opacity: 0; }} }}' +
-        '#pos-offline-sync-pill {{' +
-            'position:fixed;top:6px;right:10px;z-index:99999;' +
-            'display:inline-flex;align-items:center;gap:6px;' +
-            'padding:3px 10px 3px 8px;border-radius:9999px;' +
-            'border:1px solid rgba(255,255,255,0.22);' +
-            'background:rgba(15,23,42,0.82);color:#f8fafc;' +
-            'font:600 11px/1.2 system-ui,-apple-system,""Segoe UI"",sans-serif;' +
-            'cursor:pointer;opacity:0.84;' +
-            'box-shadow:0 2px 10px rgba(0,0,0,0.22);' +
-            'backdrop-filter:blur(6px);user-select:none;' +
-            'transition:opacity 0.18s ease,background 0.2s ease;' +
-        '}}' +
-        '#pos-offline-sync-pill:hover {{ opacity:1; }}' +
-        '#pos-sync-dot {{' +
-            'width:8px;height:8px;border-radius:9999px;' +
-            'position:relative;display:inline-block;flex-shrink:0;' +
-            'color:#22c55e;background:currentColor;' +
-            'animation:posDotBlink 1.4s ease-in-out infinite;' +
-        '}}' +
-        '#pos-sync-dot::after {{' +
-            'content:"""";position:absolute;inset:0;border-radius:9999px;' +
-            'background:currentColor;' +
-            'animation:posDotPulse 1.4s cubic-bezier(0,0,0.2,1) infinite;' +
-        '}}';
-    (document.head || document.documentElement).appendChild(style);
+        function ensureStyle() {{
+            if (document.getElementById('pos-offline-sync-pill-style')) return;
+            var parent = document.head || document.documentElement || document.body;
+            if (!parent) return;
 
-    function applySavedPosition(el) {{
-        try {{
-            var raw = localStorage.getItem('posLauncherPillPos');
-            if (!raw) return;
-            var pos = JSON.parse(raw);
-            if (typeof pos.top === 'number' && typeof pos.right === 'number') {{
-                el.style.top = Math.max(2, Math.min(window.innerHeight - 28, pos.top)) + 'px';
-                el.style.right = Math.max(2, Math.min(window.innerWidth - 60, pos.right)) + 'px';
-            }}
-        }} catch(e) {{}}
-    }}
+            var style = document.createElement('style');
+            style.id = 'pos-offline-sync-pill-style';
+            style.textContent =
+                '@media print {{ #pos-offline-sync-pill {{ display: none !important; }} }}' +
+                '@keyframes posDotBlink {{ 0%, 100% {{ opacity: 1; transform: scale(1); }} 50% {{ opacity: 0.42; transform: scale(0.86); }} }}' +
+                '@keyframes posDotPulse {{ 0% {{ transform: scale(1); opacity: 0.78; }} 75%, 100% {{ transform: scale(2.35); opacity: 0; }} }}' +
+                '#pos-offline-sync-pill {{' +
+                    'position:fixed !important;top:6px;right:10px;z-index:2147483647 !important;' +
+                    'display:inline-flex !important;align-items:center;gap:6px;' +
+                    'padding:3px 10px 3px 8px;margin:0;border-radius:9999px;' +
+                    'border:1px solid rgba(255,255,255,0.22);' +
+                    'background:rgba(15,23,42,0.82);color:#f8fafc;' +
+                    'font:600 11px/1.2 system-ui,-apple-system,""Segoe UI"",sans-serif;' +
+                    'cursor:pointer;opacity:0.84;box-sizing:border-box;' +
+                    'box-shadow:0 2px 10px rgba(0,0,0,0.22);' +
+                    'backdrop-filter:blur(6px);user-select:none;' +
+                    'transition:opacity 0.18s ease,background 0.2s ease;' +
+                '}}' +
+                '#pos-offline-sync-pill:hover {{ opacity:1; }}' +
+                '#pos-sync-dot {{' +
+                    'width:8px;height:8px;border-radius:9999px;' +
+                    'position:relative;display:inline-block;flex-shrink:0;' +
+                    'color:#22c55e;background:currentColor;' +
+                    'animation:posDotBlink 1.4s ease-in-out infinite;' +
+                '}}' +
+                '#pos-sync-dot::after {{' +
+                    'content:"""";position:absolute;inset:0;border-radius:9999px;' +
+                    'background:currentColor;' +
+                    'animation:posDotPulse 1.4s cubic-bezier(0,0,0.2,1) infinite;' +
+                '}}';
+            parent.appendChild(style);
+        }}
 
-    function ensurePill() {{
-        var el = document.getElementById('pos-offline-sync-pill');
-        if (el) return el;
-        if (!document.body) return null;
+        function applySavedPosition(el) {{
+            try {{
+                var raw = localStorage.getItem('posLauncherPillPos');
+                if (!raw) return;
+                var pos = JSON.parse(raw);
+                if (typeof pos.top === 'number' && typeof pos.right === 'number') {{
+                    el.style.top = Math.max(2, Math.min(window.innerHeight - 28, pos.top)) + 'px';
+                    el.style.right = Math.max(2, Math.min(window.innerWidth - 60, pos.right)) + 'px';
+                }}
+            }} catch(e) {{}}
+        }}
 
-        el = document.createElement('button');
-        el.id = 'pos-offline-sync-pill';
-        el.type = 'button';
-        el.title = hasOfflineSync
-            ? 'Click for Sync Queue • Drag to move • Double-click to reset'
-            : 'Live connection status • Drag to move • Double-click to reset';
-        el.innerHTML = '<span id=""pos-sync-dot""></span><span id=""pos-sync-label"">Online</span>';
-        applySavedPosition(el);
+        function ensurePill() {{
+            ensureStyle();
+            var el = document.getElementById('pos-offline-sync-pill');
+            if (el) return el;
+            var root = document.body || document.documentElement;
+            if (!root) return null;
 
-        var dragState = {{ active: false, moved: false, startX: 0, startY: 0, origTop: 6, origRight: 10 }};
-        el.addEventListener('pointerdown', function(ev) {{
-            if (ev.button !== 0) return;
-            dragState.active = true;
-            dragState.moved = false;
-            dragState.startX = ev.clientX;
-            dragState.startY = ev.clientY;
-            var rect = el.getBoundingClientRect();
-            dragState.origTop = rect.top;
-            dragState.origRight = Math.max(2, window.innerWidth - rect.right);
-            try {{ el.setPointerCapture(ev.pointerId); }} catch(e) {{}}
-        }});
+            el = document.createElement('div');
+            el.id = 'pos-offline-sync-pill';
+            el.setAttribute('role', 'button');
+            el.setAttribute('tabindex', '0');
+            el.title = hasOfflineSync
+                ? 'Click for Sync Queue • Drag to move • Double-click to reset'
+                : 'Live connection status • Drag to move • Double-click to reset';
+            el.innerHTML = '<span id=""pos-sync-dot""></span><span id=""pos-sync-label"">Online</span>';
+            applySavedPosition(el);
 
-        el.addEventListener('pointermove', function(ev) {{
-            if (!dragState.active) return;
-            var dx = ev.clientX - dragState.startX;
-            var dy = ev.clientY - dragState.startY;
-            if (!dragState.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {{
-                dragState.moved = true;
-            }}
-            if (!dragState.moved) return;
-            var newTop = Math.max(2, Math.min(window.innerHeight - 28, dragState.origTop + dy));
-            var newRight = Math.max(2, Math.min(window.innerWidth - 60, dragState.origRight - dx));
-            el.style.top = newTop + 'px';
-            el.style.right = newRight + 'px';
-        }});
+            var dragState = {{ active: false, moved: false, startX: 0, startY: 0, origTop: 6, origRight: 10 }};
+            el.addEventListener('pointerdown', function(ev) {{
+                if (ev.button !== 0) return;
+                dragState.active = true;
+                dragState.moved = false;
+                dragState.startX = ev.clientX;
+                dragState.startY = ev.clientY;
+                var rect = el.getBoundingClientRect();
+                dragState.origTop = rect.top;
+                dragState.origRight = Math.max(2, window.innerWidth - rect.right);
+                try {{ el.setPointerCapture(ev.pointerId); }} catch(e) {{}}
+            }});
 
-        el.addEventListener('pointerup', function(ev) {{
-            if (!dragState.active) return;
-            dragState.active = false;
-            if (dragState.moved) {{
+            el.addEventListener('pointermove', function(ev) {{
+                if (!dragState.active) return;
+                var dx = ev.clientX - dragState.startX;
+                var dy = ev.clientY - dragState.startY;
+                if (!dragState.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {{
+                    dragState.moved = true;
+                }}
+                if (!dragState.moved) return;
+                var newTop = Math.max(2, Math.min(window.innerHeight - 28, dragState.origTop + dy));
+                var newRight = Math.max(2, Math.min(window.innerWidth - 60, dragState.origRight - dx));
+                el.style.top = newTop + 'px';
+                el.style.right = newRight + 'px';
+            }});
+
+            el.addEventListener('pointerup', function() {{
+                if (!dragState.active) return;
+                dragState.active = false;
+                if (dragState.moved) {{
+                    try {{
+                        localStorage.setItem('posLauncherPillPos', JSON.stringify({{
+                            top: parseFloat(el.style.top) || 6,
+                            right: parseFloat(el.style.right) || 10
+                        }}));
+                    }} catch(e) {{}}
+                }}
+            }});
+
+            el.addEventListener('dblclick', function(ev) {{
+                ev.preventDefault();
+                el.style.top = '6px';
+                el.style.right = '10px';
+                try {{ localStorage.removeItem('posLauncherPillPos'); }} catch(e) {{}}
+            }});
+
+            function openQueue() {{
+                if (!hasOfflineSync) return;
                 try {{
-                    localStorage.setItem('posLauncherPillPos', JSON.stringify({{
-                        top: parseFloat(el.style.top) || 6,
-                        right: parseFloat(el.style.right) || 10
-                    }}));
+                    if (window.chrome && window.chrome.webview) {{
+                        window.chrome.webview.postMessage(JSON.stringify({{ action: 'open-sync-queue' }}));
+                    }}
                 }} catch(e) {{}}
             }}
-        }});
 
-        el.addEventListener('dblclick', function(ev) {{
-            ev.preventDefault();
-            el.style.top = '6px';
-            el.style.right = '10px';
-            try {{ localStorage.removeItem('posLauncherPillPos'); }} catch(e) {{}}
-        }});
-
-        el.addEventListener('click', function() {{
-            if (dragState.moved) {{
-                dragState.moved = false;
-                return;
-            }}
-            if (!hasOfflineSync) return;
-            try {{
-                if (window.chrome && window.chrome.webview) {{
-                    window.chrome.webview.postMessage(JSON.stringify({{ action: 'open-sync-queue' }}));
+            el.addEventListener('click', function() {{
+                if (dragState.moved) {{
+                    dragState.moved = false;
+                    return;
                 }}
-            }} catch(e) {{}}
-        }});
+                openQueue();
+            }});
 
-        document.body.appendChild(el);
-        return el;
-    }}
+            el.addEventListener('keydown', function(ev) {{
+                if (ev.key === 'Enter' || ev.key === ' ') {{
+                    ev.preventDefault();
+                    openQueue();
+                }}
+            }});
 
-    function applyStatus(data) {{
-        var el = ensurePill();
-        if (!el) return;
-        var dot = document.getElementById('pos-sync-dot');
-        var label = document.getElementById('pos-sync-label');
-        if (!dot || !label) return;
-
-        var pending = data.pendingCount || 0;
-        var failed = data.failedCount || 0;
-        if (data.loginRequired) {{
-            dot.style.color = '#ef4444';
-            label.textContent = 'Login to sync (' + pending + ')';
-            el.style.background = 'rgba(127,29,29,0.9)';
-        }} else if (data.isSyncing) {{
-            dot.style.color = '#38bdf8';
-            label.textContent = data.message || ('Syncing ' + pending + '...');
-            el.style.background = 'rgba(12,74,110,0.9)';
-        }} else if (!data.isOnline) {{
-            dot.style.color = pending > 0 ? '#f59e0b' : '#ef4444';
-            label.textContent = pending > 0 ? ('Offline • ' + pending + ' pending') : 'Offline';
-            el.style.background = pending > 0 ? 'rgba(120,53,15,0.9)' : 'rgba(127,29,29,0.88)';
-        }} else if (failed > 0) {{
-            dot.style.color = '#ef4444';
-            label.textContent = 'Online • ' + failed + ' failed';
-            el.style.background = 'rgba(127,29,29,0.9)';
-        }} else if (pending > 0) {{
-            dot.style.color = '#38bdf8';
-            label.textContent = 'Online • ' + pending + ' pending';
-            el.style.background = 'rgba(15,23,42,0.86)';
-        }} else {{
-            dot.style.color = '#22c55e';
-            label.textContent = 'Online';
-            el.style.background = 'rgba(15,23,42,0.82)';
+            root.appendChild(el);
+            return el;
         }}
-    }}
 
-    function syncNavigatorStatus() {{
-        if (hasOfflineSync && window.__lastSyncStatus) return;
-        applyStatus({{ isOnline: navigator.onLine !== false, isSyncing: false, pendingCount: 0, failedCount: 0 }});
-    }}
+        function applyStatus(data) {{
+            var el = ensurePill();
+            if (!el) return;
+            var dot = document.getElementById('pos-sync-dot');
+            var label = document.getElementById('pos-sync-label');
+            if (!dot || !label) return;
 
-    if (document.readyState === 'loading') {{
-        document.addEventListener('DOMContentLoaded', function() {{
+            var pending = data.pendingCount || 0;
+            var failed = data.failedCount || 0;
+            if (data.loginRequired) {{
+                dot.style.color = '#ef4444';
+                label.textContent = 'Login to sync (' + pending + ')';
+                el.style.background = 'rgba(127,29,29,0.9)';
+            }} else if (data.isSyncing) {{
+                dot.style.color = '#38bdf8';
+                label.textContent = data.message || ('Syncing ' + pending + '...');
+                el.style.background = 'rgba(12,74,110,0.9)';
+            }} else if (!data.isOnline) {{
+                dot.style.color = pending > 0 ? '#f59e0b' : '#ef4444';
+                label.textContent = pending > 0 ? ('Offline • ' + pending + ' pending') : 'Offline';
+                el.style.background = pending > 0 ? 'rgba(120,53,15,0.9)' : 'rgba(127,29,29,0.88)';
+            }} else if (failed > 0) {{
+                dot.style.color = '#ef4444';
+                label.textContent = 'Online • ' + failed + ' failed';
+                el.style.background = 'rgba(127,29,29,0.9)';
+            }} else if (pending > 0) {{
+                dot.style.color = '#38bdf8';
+                label.textContent = 'Online • ' + pending + ' pending';
+                el.style.background = 'rgba(15,23,42,0.86)';
+            }} else {{
+                dot.style.color = '#22c55e';
+                label.textContent = 'Online';
+                el.style.background = 'rgba(15,23,42,0.82)';
+            }}
+        }}
+
+        function syncNavigatorStatus() {{
+            if (hasOfflineSync && window.__lastSyncStatus) return;
+            applyStatus({{ isOnline: navigator.onLine !== false, isSyncing: false, pendingCount: 0, failedCount: 0 }});
+        }}
+
+        window.__ensurePosStatusPill = function() {{
             ensurePill();
-            syncNavigatorStatus();
-        }});
-    }} else {{
-        ensurePill();
-        syncNavigatorStatus();
-    }}
+            if (hasOfflineSync && window.__lastSyncStatus) {{
+                applyStatus(window.__lastSyncStatus);
+            }} else {{
+                syncNavigatorStatus();
+            }}
+        }};
 
-    window.addEventListener('online', syncNavigatorStatus);
-    window.addEventListener('offline', syncNavigatorStatus);
+        if (document.readyState === 'loading') {{
+            document.addEventListener('DOMContentLoaded', window.__ensurePosStatusPill);
+        }} else {{
+            window.__ensurePosStatusPill();
+        }}
 
-    if (hasOfflineSync && window.chrome && window.chrome.webview) {{
-        window.chrome.webview.addEventListener('message', function(ev) {{
-            try {{
-                var data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
-                if (data && data.type === 'offline-sync-status') {{
-                    window.__lastSyncStatus = data;
-                    applyStatus(data);
-                }}
-            }} catch(e) {{}}
-        }});
-    }}
+        window.addEventListener('load', window.__ensurePosStatusPill);
+        setTimeout(window.__ensurePosStatusPill, 300);
+
+        window.addEventListener('online', syncNavigatorStatus);
+        window.addEventListener('offline', syncNavigatorStatus);
+
+        if (hasOfflineSync && window.chrome && window.chrome.webview) {{
+            window.chrome.webview.addEventListener('message', function(ev) {{
+                try {{
+                    var data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+                    if (data && data.type === 'offline-sync-status') {{
+                        window.__lastSyncStatus = data;
+                        applyStatus(data);
+                    }}
+                }} catch(e) {{}}
+            }});
+        }}
+    }} catch(e) {{}}
 }})();";
 
         await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(statusPillScript);
