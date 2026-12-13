@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace POS_launcher;
@@ -11,6 +12,8 @@ public class SettingsForm : Form
     private readonly LauncherConfig _config;
     private readonly Action? _onSettingsSaved;
     private readonly ServerManager? _serverManager;
+    private readonly OfflineStore? _offlineStore;
+    private readonly OfflineSyncEngine? _syncEngine;
 
     // Mode controls
     private RadioButton _rbOffline;
@@ -45,11 +48,29 @@ public class SettingsForm : Form
     private ComboBox _cmbDefaultPrinter;
     private Label _lblPrinterHint;
 
-    public SettingsForm(LauncherConfig config, Action? onSettingsSaved, ServerManager? serverManager = null)
+    // Offline Sync controls (Online Mode)
+    private GroupBox _grpOfflineSync;
+    private CheckBox _chkEnableOfflineSync;
+    private ComboBox _cmbPathDetectionMode;
+    private NumericUpDown _numProxyPort;
+    private NumericUpDown _numUpstreamTimeout;
+    private TextBox _txtQueuePaths;
+    private TextBox _txtIgnorePollPaths;
+    private CheckBox _chkCacheCdn;
+    private CheckBox _chkAutoPrintOffline;
+
+    public SettingsForm(
+        LauncherConfig config,
+        Action? onSettingsSaved,
+        ServerManager? serverManager = null,
+        OfflineStore? offlineStore = null,
+        OfflineSyncEngine? syncEngine = null)
     {
         _config = config;
         _onSettingsSaved = onSettingsSaved;
         _serverManager = serverManager;
+        _offlineStore = offlineStore;
+        _syncEngine = syncEngine;
 
         Text = "Launcher Settings (Offline & Online)";
         Width = 575;
@@ -534,7 +555,190 @@ public class SettingsForm : Form
         grpPrinter.Controls.Add(_lblPrinterHint);
         Controls.Add(grpPrinter);
 
-        currentY += grpPrinter.Height + 15;
+        currentY += grpPrinter.Height + 10;
+
+        // ════════════════════════════════════════════════════════════════════
+        // 5b. OFFLINE SYNC & LOCAL CACHE (ONLINE MODE)
+        // ════════════════════════════════════════════════════════════════════
+        _grpOfflineSync = new GroupBox
+        {
+            Text = "Offline Sync & Local Cache (Online Mode)",
+            Left = 15,
+            Top = currentY,
+            Width = 515,
+            Height = 232,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Bold)
+        };
+
+        _chkEnableOfflineSync = new CheckBox
+        {
+            Text = "Enable Offline Sync Proxy, Page Cache & Auto-Sync Queue",
+            Left = leftLabel,
+            Top = 24,
+            Width = 480,
+            Checked = _config.EnableOfflineSync,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+
+        var lblDetectionMode = new Label
+        {
+            Text = "Path Detection:",
+            Left = leftLabel,
+            Top = 55,
+            Width = 120,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+        _cmbPathDetectionMode = new ComboBox
+        {
+            Left = leftInput,
+            Top = 52,
+            Width = inputWidth,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+        _cmbPathDetectionMode.Items.Add("Auto (Self-Learning + Heuristics)");
+        _cmbPathDetectionMode.Items.Add("Manual (Listed Paths Only)");
+        _cmbPathDetectionMode.SelectedIndex = _config.IsAutoPathDetection ? 0 : 1;
+
+        var lblProxyPort = new Label
+        {
+            Text = "Proxy Port:",
+            Left = leftLabel,
+            Top = 86,
+            Width = 120,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+        _numProxyPort = new NumericUpDown
+        {
+            Left = leftInput,
+            Top = 83,
+            Width = 90,
+            Minimum = 1024,
+            Maximum = 65535,
+            Value = Math.Clamp(_config.OfflineProxyPort, 1024, 65535),
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+
+        var lblUpTimeout = new Label
+        {
+            Text = "Upstream Timeout (s):",
+            Left = 255,
+            Top = 86,
+            Width = 140,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+        _numUpstreamTimeout = new NumericUpDown
+        {
+            Left = 400,
+            Top = 83,
+            Width = 70,
+            Minimum = 2,
+            Maximum = 30,
+            Value = Math.Clamp(_config.UpstreamTimeoutSeconds, 2, 30),
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+
+        var lblQueuePaths = new Label
+        {
+            Text = "Queue POST Paths:",
+            Left = leftLabel,
+            Top = 117,
+            Width = 125,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+        _txtQueuePaths = new TextBox
+        {
+            Left = leftInput,
+            Top = 114,
+            Width = inputWidth,
+            Text = string.Join(", ", _config.OfflineQueuePaths ?? new List<string>()),
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular)
+        };
+
+        var lblIgnorePaths = new Label
+        {
+            Text = "Poll-Ignore Paths:",
+            Left = leftLabel,
+            Top = 146,
+            Width = 125,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Regular)
+        };
+        _txtIgnorePollPaths = new TextBox
+        {
+            Left = leftInput,
+            Top = 143,
+            Width = inputWidth,
+            Text = string.Join(", ", _config.OfflineIgnorePollPaths ?? new List<string>()),
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular)
+        };
+
+        _chkCacheCdn = new CheckBox
+        {
+            Text = "Cache CDN Assets Locally",
+            Left = leftInput,
+            Top = 173,
+            Width = 185,
+            Checked = _config.OfflineCacheCdnAssets,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular)
+        };
+
+        _chkAutoPrintOffline = new CheckBox
+        {
+            Text = "Auto-Print Offline Receipt",
+            Left = leftInput + 190,
+            Top = 173,
+            Width = 185,
+            Checked = _config.OfflineAutoPrintReceipt,
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular)
+        };
+
+        var btnViewQueue = new Button
+        {
+            Text = "View Offline Sync Queue...",
+            Left = leftInput,
+            Top = 198,
+            Width = 200,
+            Height = 26,
+            BackColor = Color.FromArgb(241, 245, 249),
+            ForeColor = Color.FromArgb(15, 23, 42),
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        btnViewQueue.Click += (s, e) =>
+        {
+            if (_offlineStore != null)
+            {
+                using var qForm = new OfflineQueueForm(_offlineStore, _syncEngine);
+                if (Icon != null) qForm.Icon = Icon;
+                qForm.ShowDialog(this);
+            }
+            else
+            {
+                using var tempStore = new OfflineStore();
+                using var qForm = new OfflineQueueForm(tempStore, null);
+                if (Icon != null) qForm.Icon = Icon;
+                qForm.ShowDialog(this);
+            }
+        };
+
+        _grpOfflineSync.Controls.Add(_chkEnableOfflineSync);
+        _grpOfflineSync.Controls.Add(lblDetectionMode);
+        _grpOfflineSync.Controls.Add(_cmbPathDetectionMode);
+        _grpOfflineSync.Controls.Add(lblProxyPort);
+        _grpOfflineSync.Controls.Add(_numProxyPort);
+        _grpOfflineSync.Controls.Add(lblUpTimeout);
+        _grpOfflineSync.Controls.Add(_numUpstreamTimeout);
+        _grpOfflineSync.Controls.Add(lblQueuePaths);
+        _grpOfflineSync.Controls.Add(_txtQueuePaths);
+        _grpOfflineSync.Controls.Add(lblIgnorePaths);
+        _grpOfflineSync.Controls.Add(_txtIgnorePollPaths);
+        _grpOfflineSync.Controls.Add(_chkCacheCdn);
+        _grpOfflineSync.Controls.Add(_chkAutoPrintOffline);
+        _grpOfflineSync.Controls.Add(btnViewQueue);
+        Controls.Add(_grpOfflineSync);
+
+        currentY += _grpOfflineSync.Height + 15;
 
         // ════════════════════════════════════════════════════════════════════
         // 6. ACTION BUTTONS
@@ -584,6 +788,7 @@ public class SettingsForm : Form
             {
                 _lblModeHint.Text = "Offline Mode: Starts the local PHP server and loads the local offline URL.";
                 _grpServer.Enabled = true;
+                _grpOfflineSync.Enabled = false;
                 _txtOfflineUrl.BackColor = Color.White;
                 _txtOnlineUrl.BackColor = Color.FromArgb(245, 245, 245);
             }
@@ -591,6 +796,7 @@ public class SettingsForm : Form
             {
                 _lblModeHint.Text = "Online Mode: Navigates directly to the online web URL without starting local PHP.";
                 _grpServer.Enabled = false;
+                _grpOfflineSync.Enabled = true;
                 _txtOnlineUrl.BackColor = Color.White;
                 _txtOfflineUrl.BackColor = Color.FromArgb(245, 245, 245);
             }
@@ -748,6 +954,8 @@ public class SettingsForm : Form
         string oldServerArgs = _config.ServerArgs ?? "";
         string oldUrl = _config.GetEffectiveStartUrl();
         bool oldShowConsole = _config.ShowConsole;
+        bool oldEnableOfflineSync = _config.EnableOfflineSync;
+        int oldProxyPort = _config.OfflineProxyPort;
 
         bool newIsOffline = _rbOffline.Checked;
         string newMode = newIsOffline ? "Offline" : "Online";
@@ -777,6 +985,15 @@ public class SettingsForm : Form
             ? (_cmbDefaultPrinter.SelectedItem?.ToString() ?? "")
             : "";
 
+        _config.EnableOfflineSync = _chkEnableOfflineSync.Checked;
+        _config.OfflinePathDetectionMode = _cmbPathDetectionMode.SelectedIndex == 1 ? "Manual" : "Auto";
+        _config.OfflineProxyPort = (int)_numProxyPort.Value;
+        _config.UpstreamTimeoutSeconds = (int)_numUpstreamTimeout.Value;
+        _config.OfflineQueuePaths = ParseCsvPaths(_txtQueuePaths.Text);
+        _config.OfflineIgnorePollPaths = ParseCsvPaths(_txtIgnorePollPaths.Text);
+        _config.OfflineCacheCdnAssets = _chkCacheCdn.Checked;
+        _config.OfflineAutoPrintReceipt = _chkAutoPrintOffline.Checked;
+
         try
         {
             _config.Save();
@@ -793,11 +1010,13 @@ public class SettingsForm : Form
                              !string.Equals(oldServerArgs, newServerArgs, StringComparison.OrdinalIgnoreCase) ||
                              oldShowConsole != newShowConsole;
         bool urlChanged = !string.Equals(oldUrl, newUrl, StringComparison.OrdinalIgnoreCase);
+        bool offlineSyncChanged = oldEnableOfflineSync != _config.EnableOfflineSync ||
+                                  oldProxyPort != _config.OfflineProxyPort;
 
-        if (modeChanged || serverChanged || urlChanged)
+        if (modeChanged || serverChanged || urlChanged || offlineSyncChanged)
         {
             var res = MessageBox.Show(
-                "Settings saved successfully!\n\nMode, Server, or URL settings have changed. Would you like to restart the launcher now to apply these changes?",
+                "Settings saved successfully!\n\nMode, Server, URL, or Offline Sync settings have changed. Would you like to restart the launcher now to apply these changes?",
                 "Restart Required",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
@@ -816,5 +1035,14 @@ public class SettingsForm : Form
 
         _onSettingsSaved?.Invoke();
         Close();
+    }
+
+    private static List<string> ParseCsvPaths(string raw)
+    {
+        return raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                  .Where(s => !string.IsNullOrWhiteSpace(s))
+                  .Select(s => s.StartsWith("/") ? s : "/" + s)
+                  .Distinct(StringComparer.OrdinalIgnoreCase)
+                  .ToList();
     }
 }

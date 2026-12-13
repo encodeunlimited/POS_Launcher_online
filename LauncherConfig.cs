@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -94,6 +95,53 @@ public class LauncherConfig
     /// </summary>
     [JsonPropertyName("DefaultPrinter")]
     public string? DefaultPrinter { get; set; } = "";
+
+    // ── Offline Sync & Local Cache (Online Mode opt-in) ───────────────────
+
+    /// <summary>
+    /// Enables the local reverse proxy, page/CDN cache, and durable offline
+    /// transaction sync queue when running in Online mode.
+    /// </summary>
+    [JsonPropertyName("EnableOfflineSync")]
+    public bool EnableOfflineSync { get; set; } = false;
+
+    [JsonPropertyName("OfflineProxyPort")]
+    public int OfflineProxyPort { get; set; } = 18080;
+
+    [JsonPropertyName("UpstreamTimeoutSeconds")]
+    public int UpstreamTimeoutSeconds { get; set; } = 5;
+
+    [JsonPropertyName("HealthCheckIntervalSeconds")]
+    public int HealthCheckIntervalSeconds { get; set; } = 5;
+
+    [JsonPropertyName("OfflineQueuePaths")]
+    public List<string> OfflineQueuePaths { get; set; } = new() { "/pos/checkout", "/pos/send" };
+
+    [JsonPropertyName("OfflineIgnorePollPaths")]
+    public List<string> OfflineIgnorePollPaths { get; set; } = new()
+    {
+        "/pos/ping",
+        "/api/notifications/poll",
+        "/pos/qr-orders",
+        "/api/printers/sync"
+    };
+
+    [JsonPropertyName("OfflineCacheCdnAssets")]
+    public bool OfflineCacheCdnAssets { get; set; } = true;
+
+    [JsonPropertyName("OfflineAutoPrintReceipt")]
+    public bool OfflineAutoPrintReceipt { get; set; } = true;
+
+    [JsonPropertyName("OfflinePathDetectionMode")]
+    public string OfflinePathDetectionMode { get; set; } = "Auto";
+
+    [JsonIgnore]
+    public bool IsAutoPathDetection =>
+        string.IsNullOrWhiteSpace(OfflinePathDetectionMode) ||
+        OfflinePathDetectionMode.Trim().Equals("Auto", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsOfflineSyncActive => !IsOffline && EnableOfflineSync;
 
     [JsonIgnore]
     public bool IsMultiplePrinterRoute =>

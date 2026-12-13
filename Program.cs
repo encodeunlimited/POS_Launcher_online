@@ -59,6 +59,10 @@ internal static class Program
 
         string targetUrl = config.GetEffectiveStartUrl();
         ServerManager? server = null;
+        OfflineStore? offlineStore = null;
+        ConnectivityMonitor? connectivityMonitor = null;
+        OfflineProxyServer? offlineProxy = null;
+        OfflineSyncEngine? syncEngine = null;
 
         // ── Offline PHP Server Startup ─────────────────────────────────────
         if (config.IsOffline)
@@ -100,9 +104,54 @@ internal static class Program
                 return;
             }
         }
+        else if (config.IsOfflineSyncActive)
+        {
+            try
+            {
+                offlineStore = new OfflineStore();
+                connectivityMonitor = new ConnectivityMonitor(targetUrl, config.HealthCheckIntervalSeconds);
+                offlineProxy = new OfflineProxyServer(config, offlineStore, connectivityMonitor);
+                offlineProxy.Start();
+                targetUrl = offlineProxy.GetEffectiveStartUrlForWebView();
+
+                syncEngine = new OfflineSyncEngine(
+                    config,
+                    offlineStore,
+                    connectivityMonitor,
+                    () => offlineProxy.LatestCookieHeader);
+
+                connectivityMonitor.Start();
+                syncEngine.Start();
+            }
+            catch (Exception ex)
+            {
+                syncEngine?.Dispose();
+                offlineProxy?.Dispose();
+                connectivityMonitor?.Dispose();
+                offlineStore?.Dispose();
+                var result = MessageBox.Show(
+                    $"Failed to start offline sync proxy:\n{ex.Message}\n\nWould you like to open Settings to adjust the proxy port or disable Offline Sync?",
+                    "Offline Sync Error",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+
+                if (result == DialogResult.Yes)
+                {
+                    Application.Run(new SettingsForm(config, null, null));
+                }
+                return;
+            }
+        }
 
         // ── Launch the desktop window ──────────────────────────────────────
-        Application.Run(new MainWindow(config, server, targetUrl));
+        Application.Run(new MainWindow(
+            config,
+            server,
+            targetUrl,
+            offlineProxy,
+            connectivityMonitor,
+            syncEngine,
+            offlineStore));
     }
 
     /// <summary>

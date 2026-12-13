@@ -2,7 +2,9 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System.Drawing.Printing;
 using System.IO;
+using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -18,14 +20,40 @@ public class MainWindow : Form
     private readonly WebView2 _printWebView;
     private readonly LauncherConfig _config;
     private readonly ServerManager? _serverManager;
+    private readonly OfflineProxyServer? _offlineProxy;
+    private readonly ConnectivityMonitor? _connectivityMonitor;
+    private readonly OfflineSyncEngine? _syncEngine;
+    private readonly OfflineStore? _offlineStore;
     private readonly string _startUrl;
     private readonly FlowLayoutPanel _overlayPanel;
     private readonly SemaphoreSlim _printLock = new SemaphoreSlim(1, 1);
 
-    public MainWindow(LauncherConfig config, ServerManager? serverManager, string startUrl)
+    private static readonly HashSet<string> CdnCacheHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cdn.tailwindcss.com",
+        "unpkg.com",
+        "cdn.jsdelivr.net",
+        "cdnjs.cloudflare.com",
+        "fonts.googleapis.com",
+        "fonts.gstatic.com"
+    };
+    private static readonly HttpClient CdnHttpClient = new() { Timeout = TimeSpan.FromSeconds(4) };
+
+    public MainWindow(
+        LauncherConfig config,
+        ServerManager? serverManager,
+        string startUrl,
+        OfflineProxyServer? offlineProxy = null,
+        ConnectivityMonitor? connectivityMonitor = null,
+        OfflineSyncEngine? syncEngine = null,
+        OfflineStore? offlineStore = null)
     {
         _config = config;
         _serverManager = serverManager;
+        _offlineProxy = offlineProxy;
+        _connectivityMonitor = connectivityMonitor;
+        _syncEngine = syncEngine;
+        _offlineStore = offlineStore;
         _startUrl = startUrl;
 
         // ── Window properties ──────────────────────────────────────────────
@@ -125,7 +153,7 @@ public class MainWindow : Form
                 Text = _config.AppTitle;
                 UpdateControlPanelLayout();
                 ApplyApplicationIcon();
-            }, _serverManager);
+            }, _serverManager, _offlineStore, _syncEngine);
             if (Icon != null)
                 settingsForm.Icon = Icon;
             settingsForm.ShowDialog(this);
@@ -210,6 +238,10 @@ public class MainWindow : Form
         // ── Wire up events ─────────────────────────────────────────────────
         FormClosed += (s, e) => 
         {
+            try { _syncEngine?.Dispose(); } catch { }
+            try { _offlineProxy?.Dispose(); } catch { }
+            try { _connectivityMonitor?.Dispose(); } catch { }
+            try { _offlineStore?.Dispose(); } catch { }
             try { _serverManager?.Dispose(); } catch { }
             try { _printWebView.Dispose(); } catch { }
             try { _webView.Dispose(); } catch { }
@@ -441,6 +473,19 @@ public class MainWindow : Form
                             }
                             BeginInvoke(new Action(async () => await ExecutePrintBatchAsync(jobs)));
                         }
+                        else if (action == "open-sync-queue" && _offlineStore != null)
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                using var qForm = new OfflineQueueForm(_offlineStore, _syncEngine, _offlineProxy?.PathDetector);
+                                if (Icon != null) qForm.Icon = Icon;
+                                qForm.ShowDialog(this);
+                            }));
+                        }
+                        else if (action == "sync-now" && _syncEngine != null)
+                        {
+                            _syncEngine.TriggerSync();
+                        }
                     }
                 }
             }
@@ -468,10 +513,214 @@ public class MainWindow : Form
                 }
                 catch { }
             }
+
+            if (e.IsSuccess && _syncEngine != null)
+            {
+                PushSyncStatusToWebView(_syncEngine.GetSnapshot());
+            }
         };
+
+        if (_offlineProxy != null)
+        {
+            await SetupOfflineSyncIntegrationAsync(env, userDataFolder);
+        }
 
         // ── Navigate to the app ────────────────────────────────────────────
         _webView.CoreWebView2.Navigate(_startUrl);
+    }
+
+    private async Task SetupOfflineSyncIntegrationAsync(CoreWebView2Environment env, string userDataFolder)
+    {
+        if (_config.OfflineCacheCdnAssets)
+        {
+            string cdnCacheDir = Path.Combine(userDataFolder, "cdn_cache");
+            Directory.CreateDirectory(cdnCacheDir);
+
+            _webView.CoreWebView2.AddWebResourceRequestedFilter("https://*", CoreWebView2WebResourceContext.All);
+            _webView.CoreWebView2.WebResourceRequested += async (s, e) =>
+            {
+                if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri) ||
+                    !CdnCacheHosts.Contains(uri.Host))
+                {
+                    return;
+                }
+
+                var deferral = e.GetDeferral();
+                try
+                {
+                    string keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uri.AbsoluteUri)));
+                    string dataFile = Path.Combine(cdnCacheDir, keyHash + ".bin");
+                    string metaFile = Path.Combine(cdnCacheDir, keyHash + ".meta");
+
+                    if (_connectivityMonitor == null || _connectivityMonitor.IsOnline)
+                    {
+                        try
+                        {
+                            using var resp = await CdnHttpClient.GetAsync(uri);
+                            if (resp.IsSuccessStatusCode)
+                            {
+                                byte[] bytes = await resp.Content.ReadAsByteArrayAsync();
+                                string contentType = resp.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
+                                try
+                                {
+                                    await File.WriteAllBytesAsync(dataFile, bytes);
+                                    await File.WriteAllTextAsync(metaFile, contentType);
+                                }
+                                catch { }
+
+                                string headers = $"Content-Type: {contentType}\r\nAccess-Control-Allow-Origin: *\r\n";
+                                e.Response = env.CreateWebResourceResponse(new MemoryStream(bytes), 200, "OK", headers);
+                                return;
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (File.Exists(dataFile))
+                    {
+                        byte[] cached = await File.ReadAllBytesAsync(dataFile);
+                        string ct = File.Exists(metaFile) ? await File.ReadAllTextAsync(metaFile) : "application/javascript";
+                        string headers = $"Content-Type: {ct}\r\nAccess-Control-Allow-Origin: *\r\nX-Offline-CDN: HIT\r\n";
+                        e.Response = env.CreateWebResourceResponse(new MemoryStream(cached), 200, "OK", headers);
+                    }
+                    else if (_connectivityMonitor != null && !_connectivityMonitor.IsOnline)
+                    {
+                        e.Response = env.CreateWebResourceResponse(new MemoryStream(Array.Empty<byte>()), 503, "Offline", "Content-Type: text/plain\r\n");
+                    }
+                }
+                catch { }
+                finally
+                {
+                    deferral.Complete();
+                }
+            };
+        }
+
+        string statusPillScript = @"
+(function() {
+    if (window.__posOfflinePillInit) return;
+    window.__posOfflinePillInit = true;
+
+    var style = document.createElement('style');
+    style.textContent = '@media print { #pos-offline-sync-pill { display: none !important; } }';
+    (document.head || document.documentElement).appendChild(style);
+
+    function ensurePill() {
+        var el = document.getElementById('pos-offline-sync-pill');
+        if (el) return el;
+        if (!document.body) return null;
+
+        el = document.createElement('button');
+        el.id = 'pos-offline-sync-pill';
+        el.type = 'button';
+        el.title = 'Click to view Offline Sync Queue';
+        el.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:99999;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:9999px;border:1px solid rgba(255,255,255,0.2);background:rgba(15,23,42,0.88);color:#f8fafc;font:600 12px/1.2 system-ui,-apple-system,Segoe UI,sans-serif;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,0.25);backdrop-filter:blur(6px);';
+        el.innerHTML = '<span id=""pos-sync-dot"" style=""width:8px;height:8px;border-radius:9999px;background:#22c55e;display:inline-block;""></span><span id=""pos-sync-label"">Online</span>';
+        el.addEventListener('click', function() {
+            try {
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage(JSON.stringify({ action: 'open-sync-queue' }));
+                }
+            } catch(e) {}
+        });
+        document.body.appendChild(el);
+        return el;
+    }
+
+    function applyStatus(data) {
+        var el = ensurePill();
+        if (!el) return;
+        var dot = document.getElementById('pos-sync-dot');
+        var label = document.getElementById('pos-sync-label');
+        if (!dot || !label) return;
+
+        var pending = data.pendingCount || 0;
+        var failed = data.failedCount || 0;
+        if (data.loginRequired) {
+            dot.style.background = '#ef4444';
+            label.textContent = 'Login required to sync (' + pending + ')';
+            el.style.background = 'rgba(127,29,29,0.92)';
+        } else if (data.isSyncing) {
+            dot.style.background = '#38bdf8';
+            label.textContent = data.message || ('Syncing ' + pending + '...');
+            el.style.background = 'rgba(12,74,110,0.92)';
+        } else if (!data.isOnline) {
+            dot.style.background = '#f59e0b';
+            label.textContent = pending > 0 ? ('Offline • ' + pending + ' pending') : 'Offline Mode';
+            el.style.background = 'rgba(120,53,15,0.92)';
+        } else if (failed > 0) {
+            dot.style.background = '#ef4444';
+            label.textContent = 'Online • ' + failed + ' failed';
+            el.style.background = 'rgba(127,29,29,0.92)';
+        } else if (pending > 0) {
+            dot.style.background = '#38bdf8';
+            label.textContent = 'Online • ' + pending + ' pending';
+            el.style.background = 'rgba(15,23,42,0.88)';
+        } else {
+            dot.style.background = '#22c55e';
+            label.textContent = 'Online';
+            el.style.background = 'rgba(15,23,42,0.82)';
+        }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', ensurePill);
+    } else {
+        ensurePill();
+    }
+
+    if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.addEventListener('message', function(ev) {
+            try {
+                var data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+                if (data && data.type === 'offline-sync-status') {
+                    window.__lastSyncStatus = data;
+                    applyStatus(data);
+                }
+            } catch(e) {}
+        });
+    }
+})();";
+
+        await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(statusPillScript);
+
+        if (_offlineProxy != null)
+        {
+            _offlineProxy.TransactionQueued += tx => _syncEngine?.NotifyQueueChanged();
+        }
+        if (_syncEngine != null)
+        {
+            _syncEngine.StatusChanged += PushSyncStatusToWebView;
+        }
+    }
+
+    private void PushSyncStatusToWebView(SyncStatusSnapshot snapshot)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed || _webView.CoreWebView2 == null) return;
+                try
+                {
+                    string json = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        type = "offline-sync-status",
+                        isOnline = snapshot.IsOnline,
+                        isSyncing = snapshot.IsSyncing,
+                        pendingCount = snapshot.PendingCount,
+                        failedCount = snapshot.FailedCount,
+                        syncedCount = snapshot.SyncedCount,
+                        loginRequired = snapshot.LoginRequired,
+                        message = snapshot.Message
+                    });
+                    _webView.CoreWebView2.PostWebMessageAsJson(json);
+                }
+                catch { }
+            }));
+        }
+        catch { }
     }
 
     private string ResolveTargetPrinter(string requestedPrinter)

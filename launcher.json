@@ -16,5 +16,22 @@
   "ControlPanelPosition": "Right",
   "IconPath": "cafe_icon.ico",
   "PrinterRoutingMode": "Single",
-  "DefaultPrinter": ""
+  "DefaultPrinter": "",
+  "EnableOfflineSync": false,
+  "OfflineProxyPort": 18080,
+  "UpstreamTimeoutSeconds": 5,
+  "HealthCheckIntervalSeconds": 5,
+  "OfflineQueuePaths": [
+    "/pos/checkout",
+    "/pos/send"
+  ],
+  "OfflineIgnorePollPaths": [
+    "/pos/ping",
+    "/api/notifications/poll",
+    "/pos/qr-orders",
+    "/api/printers/sync"
+  ],
+  "OfflineCacheCdnAssets": true,
+  "OfflineAutoPrintReceipt": true,
+  "OfflinePathDetectionMode": "Auto"
 }
