@@ -27,6 +27,7 @@ public class MainWindow : Form
     private readonly string _startUrl;
     private readonly FlowLayoutPanel _overlayPanel;
     private readonly SemaphoreSlim _printLock = new SemaphoreSlim(1, 1);
+    private bool _isClosing;
 
     private static readonly HashSet<string> CdnCacheHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -236,6 +237,33 @@ public class MainWindow : Form
         splash.BringToFront();
 
         // ── Wire up events ─────────────────────────────────────────────────
+        FormClosing += async (s, e) =>
+        {
+            if (_isClosing) return;
+            _isClosing = true;
+
+            if (_webView.CoreWebView2 != null)
+            {
+                e.Cancel = true;
+                Hide();
+
+                try
+                {
+                    await _webView.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
+                }
+                catch { }
+
+                try { _printWebView.Dispose(); } catch { }
+                try { _webView.Dispose(); } catch { }
+
+                await Task.Run(() => DeleteWebViewDataFolder());
+                Close();
+                return;
+            }
+
+            DeleteWebViewDataFolder();
+        };
+
         FormClosed += (s, e) => 
         {
             try { _syncEngine?.Dispose(); } catch { }
@@ -341,6 +369,25 @@ public class MainWindow : Form
                 }
             }
         };
+    }
+
+    private static void DeleteWebViewDataFolder()
+    {
+        string userDataFolder = Path.Combine(AppContext.BaseDirectory, "wv2data");
+        if (!Directory.Exists(userDataFolder)) return;
+
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                Directory.Delete(userDataFolder, recursive: true);
+                return;
+            }
+            catch
+            {
+                Thread.Sleep(100);
+            }
+        }
     }
 
     private void UpdateControlPanelLayout()
