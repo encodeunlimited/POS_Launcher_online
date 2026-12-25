@@ -249,9 +249,45 @@ public class MainWindow : Form
         };
         Load += async (s, e) =>
         {
-            await InitWebViewAsync();
-            splash.Visible = false;
-            _webView.Visible = true;
+            try
+            {
+                await InitWebViewAsync();
+                splash.Visible = false;
+                _webView.Visible = true;
+            }
+            catch (Exception ex) when (ex is WebView2RuntimeNotFoundException || ex is FileNotFoundException)
+            {
+                var result = MessageBox.Show(
+                    "Microsoft Edge WebView2 Runtime is not installed or could not be found on this PC.\n\n" +
+                    "Please install the Microsoft Edge WebView2 Runtime (Evergreen x64) and restart the application.\n\n" +
+                    "Would you like to open the Microsoft WebView2 download page now?",
+                    "WebView2 Runtime Required",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Error);
+
+                if (result == DialogResult.Yes)
+                {
+                    try
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = "https://developer.microsoft.com/en-us/microsoft-edge/webview2/",
+                            UseShellExecute = true
+                        });
+                    }
+                    catch { }
+                }
+                Close();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"Failed to initialize the application view:\n\n{ex.Message}",
+                    "Startup Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                Close();
+            }
         };
 
         Activated += (s, e) =>
